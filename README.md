@@ -8,8 +8,10 @@ v2rayA is a web client: you control it from a browser and it has no tray icon of
 
 ## Features
 
-- Tray icon whose color shows the state of v2rayA
-- Name of the connected node next to the icon, in the tooltip and in the menu
+- Tray icon that changes with the state of v2rayA: the V2RayA logo when active, gray when off, with a badge when paused or in error
+- Name of the node that is **active right now** next to the icon, in the tooltip and in the menu, even when v2rayA has several nodes connected
+- Menu lists all connected nodes with live latency, the active one first, unreachable ones marked
+- Works with v2rayA groups: the main `proxy` group is shown first, other groups are listed separately
 - Current mode shown in the menu (`tun`, `tproxy`, `redirect`, system proxy, or proxy ports only)
 - Menu shortcut to open the v2rayA web interface
 - Credentials stored encrypted, using only the Python standard library
@@ -20,14 +22,24 @@ v2rayA is a web client: you control it from a browser and it has no tray icon of
 
 | Icon | Meaning |
 | --- | --- |
-| Green shield with a check mark | v2rayA core is running. The label shows the node name, e.g. `VPN: AT-Vienna` |
-| Gray shield | Core is stopped |
-| Yellow shield | Network is paused |
-| Red shield | Error: v2rayA is unreachable, login failed, or no account exists yet. The reason is shown in the menu |
-
-If several nodes are connected, the label shows the first one followed by `+N`, and the menu lists all of them. If a group has one member pinned, that member is shown, since all traffic goes through it.
+| <img src="icons/v2raya-tray-on.svg" width="28" alt="active"> | v2rayA core is running. The label shows the active node, e.g. `VPN: AT-Vienna` |
+| <img src="icons/v2raya-tray-off.svg" width="28" alt="off"> | Core is stopped |
+| <img src="icons/v2raya-tray-paused.svg" width="28" alt="paused"> | Network is paused (amber pause badge) |
+| <img src="icons/v2raya-tray-error.svg" width="28" alt="error"> | Error (red badge): v2rayA is unreachable, login failed, or no account exists yet. The reason is shown in the menu |
 
 <img src="./v2raya-tray.png" width="30%" alt="example">
+
+### Which node is "active"
+
+v2rayA can have several nodes connected at once. The tray shows the one that is actually carrying traffic:
+
+1. **A pinned node.** If a node is pinned in its group, all traffic goes through it, so it is the active one.
+2. **A single node.** It is the active one.
+3. **Several nodes, none pinned.** v2rayA balances them with the `leastping` strategy, so the active node is the reachable one with the lowest latency. The latency comes from v2rayA's live feed, so the icon switches when the balancer does.
+
+The main group `proxy` always decides the label. Other groups (custom outbounds used by routing rules) are listed in the menu under their own name.
+
+The balancer's pick is made inside the core and is not published by v2rayA, so for case 3 the tray applies the same rule to the same measurements instead of reading the decision itself. If there is no fresh live data (the feed is unavailable, every node is down, or the core has just started), the tray does not guess: it shows the first node with `+N` and a note in the menu, and corrects itself as soon as data arrives.
 
 ## How it works
 
@@ -36,6 +48,9 @@ Every few seconds the script:
 1. Logs in with `POST /api/login` and keeps the JWT token (it logs in again automatically when the token expires).
 2. Reads `GET /api/touch` for the `running` and `networkPaused` flags and the list of connected servers, and resolves node names from the servers and subscriptions in the same response.
 3. Reads `GET /api/setting` to display the transparent proxy mode.
+4. Keeps a WebSocket connection to `/api/message` (the same live feed the web interface uses) to receive per-node reachability and latency. It reconnects on its own and ignores data older than 20 seconds.
+
+The WebSocket client is a small implementation of RFC 6455 on top of the standard library, so there are still no extra dependencies.
 
 It only reads data. It never starts, stops or changes anything in v2rayA.
 
@@ -64,8 +79,8 @@ sudo pacman -S python-gobject libayatana-appindicator
 ## Installation
 
 ```bash
-git clone https://github.com/occisor/v2raya-tray.git
-cd v2raya-tray
+git clone https://github.com/Occisor/v2raya_tray.git
+cd v2raya_tray
 bash ./install.sh
 ```
 
@@ -73,7 +88,7 @@ Run the installer with `bash`, not `sh`: it uses bash features that `dash` (the 
 
 The installer:
 
-- copies the script to `~/.local/bin/v2raya-tray`
+- copies the script to `~/.local/bin/v2raya-tray` and the icons from `icons/` to `~/.local/share/v2raya-tray/icons/`
 - asks for language, v2rayA address, username and password, and stores them encrypted (see [Security](#security))
 - creates an autostart entry so the icon appears at every login
 - runs a connection check
@@ -88,6 +103,8 @@ Start it right away without logging out:
 
 ```bash
 install -Dm755 v2raya_tray.py ~/.local/bin/v2raya-tray
+install -d ~/.local/share/v2raya-tray/icons
+install -m644 icons/v2raya-tray-*.svg ~/.local/share/v2raya-tray/icons/
 ~/.local/bin/v2raya-tray --setup
 ~/.local/bin/v2raya-tray &
 ```
@@ -99,6 +116,7 @@ To autostart it, create `~/.config/autostart/v2raya-tray.desktop`:
 Type=Application
 Name=v2raya tray
 Exec=/home/YOUR_USER/.local/bin/v2raya-tray
+Icon=/home/YOUR_USER/.local/share/v2raya-tray/icons/v2raya-tray-on.svg
 ```
 
 ## Configuration
@@ -134,6 +152,26 @@ Environment variables `V2RAYA_URL`, `V2RAYA_USERNAME` and `V2RAYA_PASSWORD` over
 | `v2raya-tray --setup` | Interactively set language, address and credentials |
 | `v2raya-tray --once` | Print the current status to the terminal and exit (no GUI), useful for diagnostics |
 
+## Icons
+
+The tray icons are built from one master artwork, `icons/v2raya-icon.svg`:
+
+| State | Derived from the master icon by |
+| --- | --- |
+| active | using it unchanged |
+| off | turning the circle gray |
+| paused | adding an amber pause badge |
+| error | turning the circle gray and adding a red `!` badge |
+
+To use your own artwork, replace `icons/v2raya-icon.svg` (a 512×512 canvas whose background is a two-stop gradient works as is) and regenerate the four state icons, then reinstall:
+
+```bash
+python3 tools/make_icons.py
+bash ./install.sh
+```
+
+The generator uses only plain shapes and gradients, no filters or masks, so every panel can render the result. If the icons are not installed, the tray falls back to generic icons from your system theme.
+
 ## Security
 
 The v2rayA username and password are stored encrypted in `config.json`. The encryption uses only the Python standard library: HMAC-SHA256 in counter mode as a stream cipher, with encrypt-then-MAC (HMAC-SHA256) for integrity. The key is a random 32-byte file, `~/.config/v2raya-tray/key` (mode `600`), mixed with `/etc/machine-id`.
@@ -150,7 +188,7 @@ If you have an older plaintext `config.json`, it is encrypted in place the first
 
 ## Updating
 
-Pull the new version and run the installer again. It replaces the script and leaves your existing configuration untouched.
+Pull the new version and run the installer again. It replaces the script and the icons and leaves your existing configuration untouched. Always run the installer rather than copying only the script, so the icons are updated too.
 
 ```bash
 git pull
@@ -187,7 +225,11 @@ Uninstalling the tray icon does not affect v2rayA itself.
 
 **No icon appears.** On GNOME, make sure the AppIndicator extension is installed and enabled. Then check that the script runs: `v2raya-tray --once` should print a status line.
 
+**The tray shows a generic system icon instead of the V2RayA one.** The icons are not installed. Run `bash ./install.sh` again (or copy `icons/v2raya-tray-*.svg` to `~/.local/share/v2raya-tray/icons/`) and restart the icon.
+
 **`./install.sh: Illegal option -o pipefail`.** You ran it with `sh`. Use `bash ./install.sh`.
+
+**The icon shows the first node followed by `+N`, and the menu says the active node is not detected.** The live latency feed is not delivering data. Give it a few seconds after v2rayA starts. If it persists, check that the web interface is reachable at `url` from the same address (a reverse proxy must pass WebSocket connections through), and that v2rayA runs its bundled `v2raya-core`, which is the variant that publishes this feed. Pinning a node in its group always makes the active node certain.
 
 **Red icon, "v2rayA is unreachable".** Check that the service is running (`systemctl status v2raya`) and that `url` in the config matches the address v2rayA listens on.
 
@@ -204,10 +246,15 @@ Uninstalling the tray icon does not affect v2rayA itself.
 | File | Purpose |
 | --- | --- |
 | `v2raya_tray.py` | The whole application: API client, encryption, tray UI |
-| `install.sh` | Installer: copies the script, runs setup, adds autostart |
+| `install.sh` | Installer: copies the script and icons, runs setup, adds autostart |
+| `icons/v2raya-icon.svg` | Master artwork |
+| `icons/v2raya-tray-*.svg` | Generated icons, one per state (what the tray loads) |
+| `tools/make_icons.py` | Generates the state icons from the master artwork |
+| `v2raya-tray.png` | Screenshot used in this README |
+| `LICENSE` | MIT license |
 
 ## Credits
 
 Built for [v2rayA](https://github.com/v2rayA/v2rayA), a web client for an Xray-based core with transparent proxy support. Please follow v2rayA's own terms and local laws when using it.
 
-<a href="https://www.donationalerts.com/r/sociophobenoob"><img src="https://img.shields.io/badge/Donate-DonationAlerts-F57D07" />
+<a href="https://www.donationalerts.com/r/sociophobenoob"><img src="https://img.shields.io/badge/Donate-DonationAlerts-F57D07" /></a>

@@ -13,6 +13,7 @@ import hmac
 import json
 import os
 import secrets
+import shutil
 import socket
 import ssl
 import struct
@@ -279,18 +280,6 @@ def run_setup():
 
 
 # ---------------------------------------------------------------- status & API
-ICONS = {
-    "on": ("#2ea44f", '<path d="M8 12.5l3 3 5-6.5" fill="none" stroke="#fff" stroke-width="2.2" '
-                      'stroke-linecap="round" stroke-linejoin="round"/>'),
-    "off": ("#8b949e", '<path d="M8.5 12h7" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>'),
-    "paused": ("#d29922", '<path d="M9.5 8.5v7M14.5 8.5v7" fill="none" stroke="#fff" stroke-width="2.2" '
-                          'stroke-linecap="round"/>'),
-    "error": ("#cf222e", '<path d="M12 8v5" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>'
-                         '<circle cx="12" cy="16.2" r="1.2" fill="#fff"/>'),
-}
-SHIELD = "M12 2L4 5v6c0 5 3.5 9.5 8 11 4.5-1.5 8-6 8-11V5z"
-
-
 class ApiError(Exception):
     pass
 
@@ -768,12 +757,26 @@ class ObservatoryFeed:
 
 
 # ---------------------------------------------------------------- tray UI
-def write_icons():
+# Fallbacks from the system icon theme, used only if the tray's own icons are not installed.
+ICON_FALLBACK = {"on": "network-vpn", "off": "network-offline", "paused": "media-playback-pause", "error": "dialog-error"}
+
+
+def sync_icons():
+    """Run from a checkout (next to ./icons)? Keep the installed copies up to date."""
+    src = Path(__file__).resolve().parent / "icons"
+    if not src.is_dir():
+        return
     ICON_DIR.mkdir(parents=True, exist_ok=True)
-    for name, (color, glyph) in ICONS.items():
-        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">'
-               f'<path d="{SHIELD}" fill="{color}"/>{glyph}</svg>')
-        (ICON_DIR / f"{APP_ID}-{name}.svg").write_text(svg)
+    for f in src.glob(f"{APP_ID}-*.svg"):
+        dst = ICON_DIR / f.name
+        if not dst.exists() or dst.read_bytes() != f.read_bytes():
+            shutil.copyfile(f, dst)
+
+
+def icon_name(state):
+    if (ICON_DIR / f"{APP_ID}-{state}.svg").exists():
+        return f"{APP_ID}-{state}"
+    return ICON_FALLBACK[state]
 
 
 def make_client(cfg):
@@ -792,12 +795,14 @@ def run_tray(cfg):
         from gi.repository import AppIndicator3 as AppIndicator
     from gi.repository import GLib, Gtk
 
-    write_icons()
+    sync_icons()
+    if not (ICON_DIR / f"{APP_ID}-on.svg").exists():
+        print(f"{APP_ID}: icons not found in {ICON_DIR}, using the system theme (run install.sh)", file=sys.stderr)
     client = make_client(cfg)
     feed = ObservatoryFeed(client)
     feed.start()
 
-    ind = AppIndicator.Indicator.new(APP_ID, f"{APP_ID}-off", AppIndicator.IndicatorCategory.APPLICATION_STATUS)
+    ind = AppIndicator.Indicator.new(APP_ID, icon_name("off"), AppIndicator.IndicatorCategory.APPLICATION_STATUS)
     ind.set_icon_theme_path(str(ICON_DIR))
     ind.set_status(AppIndicator.IndicatorStatus.ACTIVE)
 
@@ -838,7 +843,7 @@ def run_tray(cfg):
         # The menu goes first: libayatana-appindicator creates its D-Bus object path only once a menu
         # exists, and set_title() emits a signal on that path (a GLib-GIO-CRITICAL warning otherwise).
         ind.set_menu(build_menu(st))
-        ind.set_icon_full(f"{APP_ID}-{st.state}", st.label)
+        ind.set_icon_full(icon_name(st.state), st.label)
         ind.set_title(st.label)
         if cfg["show_label"]:
             text = st.label if len(st.label) <= 32 else st.label[:31] + "…"
